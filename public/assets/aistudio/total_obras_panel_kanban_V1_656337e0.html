@@ -1,0 +1,854 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>TOTAL OBRAS — Panel Kanban</title>
+
+<!-- ============================================================
+     TOTAL OBRAS — Panel Kanban Colaborativo en Tiempo Real
+     ------------------------------------------------------------
+     Sincronización instantánea multiusuario con Firebase Firestore.
+     ============================================================ -->
+
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; font-family:'Segoe UI',system-ui,Arial,sans-serif; }
+  body { background:#eef1f5; min-height:100vh; }
+
+  header {
+    background:linear-gradient(90deg,#1e293b,#334155);
+    color:#fff; padding:14px 22px;
+    display:flex; align-items:center; gap:14px; flex-wrap:wrap;
+    position:sticky; top:0; z-index:50; box-shadow:0 2px 8px rgba(0,0,0,.25);
+  }
+  header h1 { font-size:1.35rem; letter-spacing:.5px; }
+  header h1 span { color:#f59e0b; }
+  #syncStatus { font-size:.78rem; padding:4px 12px; border-radius:20px; background:rgba(255,255,255,.12); }
+  #syncStatus.online { background:#166534; }
+  #buscador {
+    background:rgba(255,255,255,.14); border:1.5px solid transparent; border-radius:9px;
+    color:#fff; padding:8px 14px; font-size:.85rem; width:260px; outline:none;
+  }
+  #buscador::placeholder { color:rgba(255,255,255,.55); }
+  #buscador:focus { border-color:#f59e0b; background:rgba(255,255,255,.22); }
+  mark { background:#fde68a; color:#1e293b; border-radius:2px; padding:0 1px; }
+  .spacer { flex:1; }
+  #exportBtn, #addColTop {
+    background:#f59e0b; border:none; color:#1e293b; font-weight:700;
+    padding:8px 16px; border-radius:8px; cursor:pointer; font-size:.85rem;
+  }
+  #exportBtn { background:rgba(255,255,255,.15); color:#fff; }
+  #exportBtn:hover, #addColTop:hover { filter:brightness(1.1); }
+
+  #board { display:flex; gap:14px; padding:20px; align-items:flex-start; overflow-x:auto; min-height:calc(100vh - 70px); }
+
+  .column {
+    background:#e2e8f0; border-radius:14px; min-width:300px; width:300px;
+    flex-shrink:0; display:flex; flex-direction:column; max-height:calc(100vh - 110px);
+  }
+  .col-header {
+    padding:12px 14px; border-radius:14px 14px 0 0; color:#fff;
+    display:flex; align-items:center; gap:8px; font-weight:700; font-size:.95rem;
+  }
+  .col-icon {
+    font-size:1.1rem; cursor:pointer; padding:2px 4px; border-radius:6px;
+    transition:background .15s;
+  }
+  .col-icon:hover { background:rgba(255,255,255,.2); }
+  .col-header .col-name { flex:1; cursor:text; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .col-count { background:rgba(255,255,255,.25); border-radius:12px; padding:1px 9px; font-size:.78rem; }
+  .col-del { background:none; border:none; color:rgba(255,255,255,.85); cursor:pointer; font-size:1rem; padding:0 2px; }
+  .col-del:hover { color:#fff; }
+
+  .col-body { padding:10px; overflow-y:auto; flex:1; min-height:60px; }
+  .col-body.drag-over { background:rgba(245,158,11,.18); outline:2px dashed #f59e0b; outline-offset:-6px; border-radius:0 0 14px 14px; }
+
+  .add-card {
+    margin:0 10px 12px; padding:9px; border:none; border-radius:9px; cursor:pointer;
+    background:#cbd5e1; color:#334155; font-weight:600; font-size:.83rem;
+  }
+  .add-card:hover { background:#b6c2d1; }
+
+  /* ============ TARJETA ============ */
+  .card {
+    background:#fff; border-radius:12px; padding:11px 12px; margin-bottom:10px;
+    box-shadow:0 2px 6px rgba(15,23,42,.10); cursor:grab; position:relative;
+    border:1px solid #e5e7eb;
+  }
+  .card.dragging { opacity:.45; cursor:grabbing; }
+  .card.drop-before { box-shadow:0 -3px 0 0 #f59e0b, 0 2px 6px rgba(15,23,42,.10); }
+  .card.drop-after  { box-shadow:0 3px 0 0 #f59e0b, 0 2px 6px rgba(15,23,42,.10); }
+  .card-top { display:flex; justify-content:space-between; align-items:center; margin-bottom:7px; gap:6px; }
+  .card-id { font-size:.68rem; color:#94a3b8; font-weight:600; letter-spacing:.4px; }
+  .card-title { font-weight:800; font-size:.98rem; color:#1e293b; flex:1; cursor:text; }
+  .badge {
+    font-size:.68rem; font-weight:800; padding:3px 10px; border-radius:12px;
+    cursor:pointer; border:none; white-space:nowrap;
+  }
+  .badge.baja  { background:#dcfce7; color:#16a34a; }
+  .badge.media { background:#fef3c7; color:#d97706; }
+  .badge.alta  { background:#fee2e2; color:#dc2626; }
+
+  .card-row { display:flex; gap:6px; align-items:center; font-size:.78rem; color:#475569; margin-bottom:5px; flex-wrap:wrap; }
+  .card-row .lbl { font-weight:700; color:#64748b; font-size:.66rem; letter-spacing:.3px; }
+  .card-dates { display:flex; flex-direction:column; gap:4px; margin-bottom:6px; width:100%; }
+  .card-dates .date-line { display:flex; align-items:center; gap:6px; font-size:.78rem; color:#475569; }
+  .editable { cursor:text; border-radius:4px; padding:0 3px; }
+  .editable:hover { background:#f1f5f9; }
+  .card-row input[type=date], .date-line input[type=date] {
+    border:1px solid #e2e8f0; border-radius:6px; padding:2px 4px; font-size:.72rem; color:#475569; background:#fff;
+  }
+
+  .phase-lbl { font-weight:800; font-size:.70rem; color:#b45309; letter-spacing:.4px; margin:8px 0 5px; }
+  .phases { display:flex; gap:5px; flex-wrap:wrap; }
+  .phase {
+    font-size:.64rem; font-weight:700; padding:3px 8px; border-radius:10px;
+    background:#f1f5f9; color:#64748b; border:1px solid #e2e8f0; cursor:pointer;
+  }
+  .phase.active { background:#f59e0b; color:#fff; border-color:#f59e0b; }
+
+  .depts { display:grid; grid-template-columns:1fr 1fr; gap:3px 10px; margin-top:8px; }
+  .dept { display:flex; align-items:center; gap:6px; font-size:.64rem; font-weight:700; color:#334155; }
+  .dept .dot {
+    width:13px; height:13px; border-radius:50%; flex-shrink:0; cursor:pointer;
+    border:2px solid rgba(0,0,0,.06);
+  }
+  .dept .dept-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; cursor:text; }
+  .dept .dept-del { color:#cbd5e1; cursor:pointer; font-size:.75rem; border:none; background:none; padding:0; }
+  .dept .dept-del:hover { color:#ef4444; }
+  .add-dept { font-size:.68rem; color:#94a3b8; background:none; border:none; cursor:pointer; margin-top:5px; padding:0; }
+  .add-dept:hover { color:#f59e0b; }
+
+  .card-foot {
+    display:flex; align-items:center; margin-top:9px; padding-top:7px;
+    border-top:1px solid #f1f5f9; gap:4px;
+  }
+  .foot-id { font-size:.62rem; color:#cbd5e1; font-weight:700; letter-spacing:.5px; flex:1; }
+  .icon-btn {
+    background:none; border:none; cursor:pointer; font-size:.92rem; padding:2px 4px;
+    border-radius:6px; color:#64748b;
+  }
+  .icon-btn:hover { background:#f1f5f9; }
+  .icon-btn.del:hover { color:#ef4444; }
+  .move-btn { font-size:.72rem; color:#94a3b8; font-weight:800; }
+  .notes-dot { color:#f59e0b; }
+
+  /* Editor en línea */
+  .inline-input {
+    font:inherit; border:1.5px solid #f59e0b; border-radius:5px; padding:1px 4px;
+    outline:none; width:90%; background:#fffbeb;
+  }
+
+  /* Modal notas */
+  #modalOverlay {
+    display:none; position:fixed; inset:0; background:rgba(15,23,42,.55);
+    z-index:100; align-items:center; justify-content:center; padding:20px;
+  }
+  #modalOverlay.open { display:flex; }
+  #modalBox {
+    background:#fff; border-radius:14px; padding:20px; width:100%; max-width:440px;
+    box-shadow:0 20px 50px rgba(0,0,0,.3);
+  }
+  #modalBox h3 { font-size:1rem; color:#1e293b; margin-bottom:10px; }
+  #modalText { width:100%; height:130px; border:1px solid #e2e8f0; border-radius:8px; padding:10px; font-size:.88rem; resize:vertical; font-family:inherit; }
+  .modal-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:12px; }
+  .modal-actions button { padding:8px 18px; border-radius:8px; border:none; cursor:pointer; font-weight:700; font-size:.85rem; }
+  #modalSave { background:#f59e0b; color:#1e293b; }
+  #modalCancel { background:#e2e8f0; color:#475569; }
+
+  @media (max-width:640px) {
+    #board { padding:12px; }
+    .column { min-width:270px; width:270px; }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>🏗️ TOTAL <span>OBRAS</span></h1>
+  <span id="syncStatus">⏳ Conectando…</span>
+  <input type="search" id="buscador" placeholder="🔍 Buscar obra, código, responsable…" autocomplete="off">
+  <div class="spacer"></div>
+  <button id="exportBtn" title="Descargar copia de seguridad JSON">⬇ Exportar</button>
+  <button id="addColTop">＋ Añadir estado</button>
+</header>
+
+<div id="board"></div>
+
+<div id="modalOverlay">
+  <div id="modalBox">
+    <h3 id="modalTitle">📝 Notas de la obra</h3>
+    <textarea id="modalText" placeholder="Escribe aquí notas, observaciones de obra, pendientes…"></textarea>
+    <div class="modal-actions">
+      <button id="modalCancel">Cancelar</button>
+      <button id="modalSave">Guardar</button>
+    </div>
+  </div>
+</div>
+
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+import { getFirestore, doc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+// Configuración predeterminada / provista por el entorno
+const firebaseConfig = typeof __firebase_config !== 'undefined' 
+  ? JSON.parse(__firebase_config) 
+  : { apiKey: "demo-key", authDomain: "demo.firebaseapp.com", projectId: "demo-project" };
+
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'total-obras-kanban';
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+
+const LS_KEY = 'totalObrasBoard_v1';
+const PRIORIDADES = ['Baja', 'Media', 'Alta'];
+const FASES = ['Excavación', 'Fundación', 'Cota 0', 'Montaje'];
+const COLORES_DEPT = ['#22c55e', '#f59e0b', '#ef4444', '#e5e7eb'];
+const DEPTS_INICIALES = [
+  { name: 'RELEVAMIENTO', color: '#22c55e' },
+  { name: 'GESTIÓN',      color: '#22c55e' },
+  { name: 'CONTRATO',     color: '#f59e0b' },
+  { name: 'INGENIERÍA',   color: '#f59e0b' },
+  { name: 'MC CIMIENTOS', color: '#f59e0b' },
+  { name: 'ENERGÍA',      color: '#22c55e' },
+  { name: 'EE CONEXIÓN',  color: '#e5e7eb' },
+  { name: 'LOGÍSTICA',    color: '#e5e7eb' },
+  { name: 'ESTRUCTURAS',  color: '#e5e7eb' }
+];
+
+/* Obras pendientes precargadas */
+const OBRAS_PENDIENTES = [
+  ["CF00203", "BENAVIDEZ"],
+  ["CF01338", "Laferrere Oeste"],
+  ["CF02269", "La Rivera M1"],
+  ["CF05101", "Lujan Este"],
+  ["CT00008", "Valle Chico"],
+  ["CT00049", "Salado"],
+  ["CT00131", "Catamarca 19"],
+  ["CT00132", "Catamarca 20"],
+  ["CT00146", "Parque América"],
+  ["CO01430", "El Brete - Cordoba"],
+  ["ER00139", "Colon 3 M1"],
+  ["ER00317", "Gualeguaychu 5"],
+  ["JU00122", "San Antonio 1 - Jujuy"],
+  ["ST00371", "Corredor San Juan - San Antonio de los Cobres -Sitio 8"],
+  ["SF00478", "Rafaela UMTS 1"],
+  ["SF00850", "NIDERA PLANTA VENADO"],
+  ["SE00023", "Barrio Ejército Argentino"],
+  ["SE00032", "Barrio Siglo XXI"],
+  ["SE00063", "Palo Negro"],
+  ["SE00113", "La Aurora"],
+  ["SE00177", "B° Libertad"],
+  ["SE00219", "Medellín"],
+  ["SE00225", "Pozuelos"],
+  ["CF01349", "Puente Pueyrredon"],
+  ["CT00066", "Corredor La Rioja - Paso de San Francisco -Sitio 2"],
+  ["CT00072", "Corredor La Rioja - Paso de San Francisco -Sitio 3"],
+  ["CT00106", "Corredor La Rioja - Paso de San Francisco -Sitio 4"],
+  ["CT00117", "Corredor San Juan - San Antonio de los Cobres -Sitio 6"],
+  ["CT00123", "Corredor San Juan - San Antonio de los Cobres -Sitio 7"],
+  ["CT00127", "Corredor San Juan - San Antonio de los Cobres -Sitio 5"],
+  ["RJ00110", "Corredor San Juan - San Antonio de los Cobres -Sitio 3"],
+  ["RJ00112", "Corredor La Rioja - Paso de San Francisco -Sitio 1"],
+  ["ME00553", "Corredor Neuquén - General Alvear - Sitio 2"],
+  ["ME00554", "Corredor Neuquén - General Alvear - Sitio 3"],
+  ["ME00555", "Corredor San Nicolás - San Rafael - Sitio 1"],
+  ["ME00556", "Corredor Neuquén - General Alvear - Sitio 1"],
+  ["SF00220", "San Jeronimo Norte"],
+  ["SE00160", "Nueva Francia"],
+  ["SJ00236", "Corredor San Juan - San Antonio de los Cobres -Sitio 2"],
+  ["ER00327", "1° DE MAYO"],
+  ["CT00130", "SAN JOSE"],
+  ["CB00196", "Corredor Esquel - El Calafate - Sitio 1"],
+  ["ER00168", "Villa del Rosario (Entre Rios)"],
+  ["ER00316", "Gualeguaychu 12"],
+  ["FO00111", "Corredor Formosa - San Ramón de la Nueva Orán - Sitio 1"],
+  ["RJ00111", "Corredor San Juan - San Antonio de los Cobres -Sitio 4"],
+  ["NQ00368", "Corredor San Carlos de Bariloche - Neuquén -Sitio 1"],
+  ["ST00370", "Corredor San Juan - San Antonio de los Cobres -Sitio 1"],
+  ["SC00160", "Corredor Rio Gallegos - El Calafate - Sitio 1"],
+  ["SC00161", "Corredor Rio Gallegos - El Calafate - Sitio 3"],
+  ["SC00162", "Corredor Esquel - El Calafate - Sitio 10"],
+  ["SC00163", "Corredor Esquel - El Calafate - Sitio 11"],
+  ["SC00164", "Corredor Esquel - El Calafate - Sitio 4"],
+  ["SC00165", "Corredor Esquel - El Calafate - Sitio 12"],
+  ["SC00166", "Corredor Esquel - El Calafate - Sitio 6"],
+  ["SC00167", "Corredor Esquel - El Calafate - Sitio 7"],
+  ["SC00168", "Corredor Esquel - El Calafate - Sitio 8"],
+  ["SC00169", "Corredor Esquel - El Calafate - Sitio 9"],
+  ["SC00170", "Corredor Los Antiguos - Caleta Olivia - Sitio 1"],
+  ["SC00171", "Corredor Los Antiguos - Caleta Olivia - Sitio 2"],
+  ["SC00172", "Corredor Los Antiguos - Caleta Olivia - Sitio 4"],
+  ["SC00173", "Corredor Los Antiguos - Caleta Olivia - Sitio 5"],
+  ["SC00174", "Corredor Esquel - El Calafate - Sitio 2"],
+  ["SC00175", "Corredor Esquel - El Calafate - Sitio 5"],
+  ["SC00176", "Corredor Los Antiguos - Caleta Olivia - Sitio 3"],
+  ["SC00177", "Corredor Rio Gallegos - El Calafate - Sitio 2"],
+  ["SC00179", "Corredor Esquel - El Calafate - Sitio 3"],
+  ["SIN-CODIGO", "LAS CHACRAS (JUANA KOSLAY)"],
+  ["TU00305", "Alderetes M1"],
+  ["TU00319", "130 Viviendas"],
+  ["TU00301", "Av.peron y salta M1"],
+  ["TU00302", "Acheral M1"],
+  ["TU00123", "Plaza Urquiza nuevo"],
+  ["TU00151", "Tucuman 34"],
+  ["ST00047", "Hotel Provincial Nuevo"],
+  ["ST00376", "Mirasoles"],
+  ["ST00374", "Santa Ana 1"],
+  ["ST00046", "Salta 8 Nuevo"],
+  ["TU00304", "Sargento Moya"]
+];
+
+let dragId = null, modalCardId = null, filtro = '';
+let board = null;
+let docRef = null;
+let saveTimer = null;
+
+function resaltar(txtHtml) {
+  const f = filtro.trim();
+  if (!f) return txtHtml;
+  const safe = f.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return txtHtml.replace(new RegExp('(' + safe + ')', 'gi'), '<mark>$1</mark>');
+}
+
+function tableroInicial() {
+  return {
+    counter: 0,
+    columns: [
+      { id: uid(), icon: '📋', name: 'Pendientes',      color: '#64748b' },
+      { id: uid(), icon: '📐', name: 'En Planificación', color: '#3b82f6' },
+      { id: uid(), icon: '🏗️', name: 'En Ejecución',     color: '#f59e0b' },
+      { id: uid(), icon: '✅', name: 'Finalizado',       color: '#22c55e' }
+    ],
+    cards: []
+  };
+}
+
+function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
+function esc(s) { return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;'); }
+
+async function iniciarRealTime() {
+  try {
+    if (typeof __initial_auth_token !== 'undefined') {
+      await signInWithCustomToken(auth, __initial_auth_token);
+    } else {
+      await signInAnonymously(auth);
+    }
+
+    docRef = doc(db, 'artifacts', appId, 'public', 'data', 'kanbanBoard', 'main');
+
+    // Suscripción en tiempo real con Firestore
+    onSnapshot(docRef, (docSnap) => {
+      if (docSnap.exists()) {
+        board = migrar(docSnap.data());
+      } else {
+        board = tableroInicial();
+        sembrarPendientes();
+        guardar();
+      }
+      render();
+      setStatus(true);
+    }, (error) => {
+      console.warn("Error en la conexión Firestore, cambiando a modo local:", error);
+      usarLocal();
+    });
+
+  } catch (err) {
+    console.warn("Fallo de autenticación Firebase, utilizando guardado local:", err);
+    usarLocal();
+  }
+}
+
+function usarLocal() {
+  const saved = localStorage.getItem(LS_KEY);
+  if (saved) {
+    try { board = migrar(JSON.parse(saved)); } catch (e) { board = tableroInicial(); }
+  } else {
+    board = tableroInicial();
+    sembrarPendientes();
+    guardar();
+  }
+  render();
+  setStatus(false);
+}
+
+function migrar(b) {
+  if (!b.columns) b.columns = [];
+  if (!b.cards) b.cards = [];
+  b.columns.forEach(c => {
+    if (!c.color) c.color = '#64748b';
+    if (!c.icon) c.icon = '📌';
+  });
+  b.cards.forEach(c => {
+    if (!c.departments) c.departments = JSON.parse(JSON.stringify(DEPTS_INICIALES));
+    if (!c.priority) c.priority = 'Media';
+    if (c.phase === undefined) c.phase = '';
+  });
+  return b;
+}
+
+function sembrarPendientes() {
+  if (!board || !board.columns || !board.columns.length) return;
+  const pend = board.columns.find(c => c.name.toLowerCase().includes('pendiente')) || board.columns[0];
+  if (!pend) return;
+  let maxNum = board.cards.reduce((m, c) => Math.max(m, c.num || 0), 0);
+  let nuevas = 0;
+  OBRAS_PENDIENTES.forEach(([code, name]) => {
+    if (board.cards.some(c => c.code === code)) return;
+    maxNum++; nuevas++;
+    board.cards.push({
+      id: uid(), colId: pend.id, order: Date.now() + nuevas, num: maxNum, code,
+      title: name, priority: 'Media',
+      responsible: 'Sin responsable', location: 'Sin ubicación',
+      structure: '', start: '', end: '',
+      phase: 'Excavación', departments: JSON.parse(JSON.stringify(DEPTS_INICIALES)),
+      notes: 'Código de obra: ' + code,
+      createdAt: Date.now()
+    });
+  });
+  board.counter = Math.max(board.counter || 0, maxNum);
+  if (nuevas) guardar();
+}
+
+function guardar() {
+  if (!board) return;
+  
+  // Guardar localmente siempre por seguridad
+  localStorage.setItem(LS_KEY, JSON.stringify(board));
+
+  // Sincronizar en tiempo real a Firestore si estamos conectados
+  if (docRef && auth.currentUser) {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(async () => {
+      try {
+        await setDoc(docRef, board);
+      } catch (e) {
+        console.error("Error actualizando datos en tiempo real:", e);
+      }
+    }, 200);
+  }
+}
+
+function setStatus(online) {
+  const el = document.getElementById('syncStatus');
+  if (online) { el.textContent = '🟢 Tiempo real activo'; el.classList.add('online'); }
+  else { el.textContent = '🟡 Modo local'; el.classList.remove('online'); }
+}
+
+function nuevaTarjeta(colId) {
+  board.counter++;
+  const card = {
+    id: uid(), colId, order: Date.now(), num: board.counter,
+    title: 'Nueva obra', priority: 'Media',
+    responsible: 'Sin responsable', location: 'Sin ubicación',
+    structure: '', start: '', end: '',
+    phase: 'Excavación', departments: JSON.parse(JSON.stringify(DEPTS_INICIALES)),
+    notes: '', createdAt: Date.now()
+  };
+  board.cards.push(card);
+  guardar(); render();
+  setTimeout(() => {
+    const el = document.querySelector(`.card[data-id="${card.id}"] .card-title`);
+    if (el) iniciarEdicion(el, 'title', card.id);
+  }, 60);
+}
+
+function render() {
+  const boardEl = document.getElementById('board');
+  if (!boardEl || !board) return;
+  boardEl.innerHTML = '';
+  board.columns.forEach((col, colIdx) => {
+    const colEl = document.createElement('div');
+    colEl.className = 'column';
+    colEl.dataset.colId = col.id;
+
+    const f = filtro.trim().toLowerCase();
+    const totalCol = board.cards.filter(c => c.colId === col.id).length;
+    const cardsCol = board.cards
+      .filter(c => c.colId === col.id)
+      .filter(c => !f || [c.title, c.code, c.responsible, c.location, c.structure, c.notes]
+        .join(' ').toLowerCase().includes(f))
+      .sort((a, b) => (a.order || 0) - (b.order || 0));
+
+    colEl.innerHTML = `
+      <div class="col-header" style="background:${col.color}">
+        <span class="col-icon" data-edit="col-icon" data-col="${col.id}" title="Clic para cambiar icono">${col.icon || '📌'}</span>
+        <span class="col-name editable" data-edit="col-name" data-col="${col.id}" title="Doble clic para renombrar">${esc(col.name)}</span>
+        <span class="col-count">${f ? cardsCol.length + '/' + totalCol : cardsCol.length}</span>
+        <button class="col-del" data-delcol="${col.id}" title="Eliminar estado">✕</button>
+      </div>
+      <div class="col-body" data-colbody="${col.id}"></div>
+      <button class="add-card" data-addcard="${col.id}">＋ Añadir obra</button>
+    `;
+
+    const body = colEl.querySelector('.col-body');
+    cardsCol.forEach(card => body.appendChild(renderCard(card, colIdx)));
+    boardEl.appendChild(colEl);
+  });
+}
+
+function renderCard(card, colIdx) {
+  const el = document.createElement('div');
+  el.className = 'card';
+  el.draggable = true;
+  el.dataset.id = card.id;
+
+  const pri = (card.priority || 'Media').toLowerCase();
+  const nextPri = PRIORIDADES[(PRIORIDADES.indexOf(card.priority) + 1) % PRIORIDADES.length];
+
+  const deptsHtml = card.departments.map((d, i) => `
+    <div class="dept">
+      <span class="dot" data-deptdot="${card.id}:${i}" style="background:${d.color}" title="Clic para cambiar estado"></span>
+      <span class="dept-name editable" data-edit="dept" data-card="${card.id}" data-i="${i}" title="Doble clic para renombrar">${esc(d.name)}</span>
+      <button class="dept-del" data-deptdel="${card.id}:${i}" title="Quitar">✕</button>
+    </div>`).join('');
+
+  const fasesHtml = FASES.map(f =>
+    `<button class="phase ${card.phase === f ? 'active' : ''}" data-phase="${card.id}" data-f="${f}">${f}</button>`
+  ).join('');
+
+  el.innerHTML = `
+    <div class="card-top">
+      <span class="card-title editable" data-edit="title" data-card="${card.id}" title="Doble clic para renombrar">${resaltar(esc(card.title))}</span>
+      <button class="badge ${pri}" data-pri="${card.id}" title="Clic para cambiar prioridad (siguiente: ${nextPri})">${esc(card.priority)}</button>
+    </div>
+    <div class="card-row">
+      👷 <span class="editable" data-edit="responsible" data-card="${card.id}">${resaltar(esc(card.responsible))}</span>
+    </div>
+    <div class="card-row">
+      📍 <span class="editable" data-edit="location" data-card="${card.id}">${resaltar(esc(card.location))}</span>
+    </div>
+    <div class="card-row">
+      🔩 <span class="lbl">ESTRUCTURA:</span>
+      <span class="editable" data-edit="structure" data-card="${card.id}">${resaltar(esc(card.structure)) || '—'}</span>
+    </div>
+    <div class="card-dates">
+      <div class="date-line">
+        <span class="lbl">📅 INICIO:</span>
+        <input type="date" data-date="start:${card.id}" value="${esc(card.start)}">
+      </div>
+      <div class="date-line">
+        <span class="lbl">📅 FIN:</span>
+        <input type="date" data-date="end:${card.id}" value="${esc(card.end)}">
+      </div>
+    </div>
+    <div class="phase-lbl">🏗 ESTADO OBRA:</div>
+    <div class="phases">${fasesHtml}</div>
+    <div class="depts">${deptsHtml}</div>
+    <button class="add-dept" data-adddept="${card.id}">＋ añadir área</button>
+    <div class="card-foot">
+      <span class="foot-id editable" data-edit="code" data-card="${card.id}" title="Doble clic para editar código del sitio">${esc(card.code || 'OBR-' + String(card.num || 0).padStart(4, '0'))}</span>
+      <button class="icon-btn ${card.notes ? 'notes-dot' : ''}" data-notes="${card.id}" title="Notas">📝</button>
+      <button class="icon-btn move-btn" data-reorder="${card.id}:-1" title="Subir tarjeta en esta columna">⬆</button>
+      <button class="icon-btn move-btn" data-reorder="${card.id}:1" title="Bajar tarjeta en esta columna">⬇</button>
+      ${colIdx > 0 ? `<button class="icon-btn move-btn" data-move="${card.id}:-1" title="Mover al estado anterior">◀</button>` : ''}
+      ${colIdx < board.columns.length - 1 ? `<button class="icon-btn move-btn" data-move="${card.id}:1" title="Mover al estado siguiente">▶</button>` : ''}
+      <button class="icon-btn del" data-delcard="${card.id}" title="Eliminar tarjeta">🗑</button>
+    </div>
+  `;
+  return el;
+}
+
+/* Edición en línea y selector de icono */
+document.addEventListener('click', e => {
+  const iconTarget = e.target.closest('[data-edit="col-icon"]');
+  if (iconTarget) {
+    const colId = iconTarget.dataset.col;
+    const col = board.columns.find(c => c.id === colId);
+    if (col) {
+      const nuevoIcono = prompt('Elige un emoji o icono para este estado:', col.icon || '📌');
+      if (nuevoIcono !== null) {
+        col.icon = nuevoIcono.trim() || '📌';
+        guardar(); render();
+      }
+    }
+  }
+});
+
+document.addEventListener('dblclick', e => {
+  const t = e.target.closest('[data-edit]');
+  if (!t || t.querySelector('input') || t.dataset.edit === 'col-icon') return;
+  e.preventDefault();
+  iniciarEdicion(t, t.dataset.edit, t.dataset.card, t.dataset.col, t.dataset.i);
+});
+
+function iniciarEdicion(el, field, cardId, colId, idx) {
+  const input = document.createElement('input');
+  input.className = 'inline-input';
+  input.value = el.textContent.trim();
+  el.replaceWith(input);
+  input.focus(); input.select();
+
+  const commit = () => {
+    const v = input.value.trim() || (field === 'col-name' ? 'Sin nombre' : '—');
+    if (field === 'col-name') {
+      const col = board.columns.find(c => c.id === colId);
+      if (col) col.name = v;
+    } else if (field === 'dept') {
+      const card = board.cards.find(c => c.id === cardId);
+      if (card && card.departments[+idx]) card.departments[+idx].name = v.toUpperCase();
+    } else {
+      const card = board.cards.find(c => c.id === cardId);
+      if (card) card[field] = v;
+    }
+    guardar(); render();
+  };
+  input.addEventListener('blur', commit);
+  input.addEventListener('keydown', ev => {
+    if (ev.key === 'Enter') input.blur();
+    if (ev.key === 'Escape') { input.value = el.textContent; input.blur(); }
+  });
+}
+
+/* Delegación de eventos */
+document.addEventListener('click', e => {
+  const t = e.target;
+
+  const addCard = t.closest('[data-addcard]');
+  if (addCard) return nuevaTarjeta(addCard.dataset.addcard);
+
+  const addColB = t.closest('#addColTop');
+  if (addColB) {
+    const nombre = prompt('Nombre del nuevo estado de obra:', '');
+    if (nombre && nombre.trim()) {
+      const icono = prompt('Icono/Emoji para este estado:', '📌') || '📌';
+      board.columns.push({ id: uid(), icon: icono.trim(), name: nombre.trim(), color: '#8b5cf6' });
+      guardar(); render();
+    }
+    return;
+  }
+
+  const delCol = t.closest('[data-delcol]');
+  if (delCol) {
+    const col = board.columns.find(c => c.id === delCol.dataset.delcol);
+    if (!col) return;
+    const n = board.cards.filter(c => c.colId === col.id).length;
+    
+    // Modal/Prompt de confirmación seguro
+    const confirmacion = window.prompt(`Escribe "ELIMINAR" para borrar el estado "${col.name}"${n ? ` y sus ${n} tarjeta(s)` : ''}:`);
+    if (confirmacion && confirmacion.trim().toUpperCase() === "ELIMINAR") {
+      board.cards = board.cards.filter(c => c.colId !== col.id);
+      board.columns = board.columns.filter(c => c.id !== col.id);
+      guardar(); render();
+    }
+    return;
+  }
+
+  const delCard = t.closest('[data-delcard]');
+  if (delCard) {
+    const cardId = delCard.dataset.delcard;
+    const card = board.cards.find(c => c.id === cardId);
+    if (!card) return;
+
+    // Eliminación directa con actualización en tiempo real en Firestore
+    board.cards = board.cards.filter(c => c.id !== cardId);
+    guardar(); 
+    render();
+    return;
+  }
+
+  const pri = t.closest('[data-pri]');
+  if (pri) {
+    const card = board.cards.find(c => c.id === pri.dataset.pri);
+    card.priority = PRIORIDADES[(PRIORIDADES.indexOf(card.priority) + 1) % PRIORIDADES.length];
+    guardar(); render();
+    return;
+  }
+
+  const phase = t.closest('[data-phase]');
+  if (phase) {
+    const card = board.cards.find(c => c.id === phase.dataset.phase);
+    card.phase = card.phase === phase.dataset.f ? '' : phase.dataset.f;
+    guardar(); render();
+    return;
+  }
+
+  const dot = t.closest('[data-deptdot]');
+  if (dot) {
+    const [cardId, i] = dot.dataset.deptdot.split(':');
+    const card = board.cards.find(c => c.id === cardId);
+    const d = card.departments[+i];
+    d.color = COLORES_DEPT[(COLORES_DEPT.indexOf(d.color) + 1) % COLORES_DEPT.length];
+    guardar(); render();
+    return;
+  }
+
+  const deptDel = t.closest('[data-deptdel]');
+  if (deptDel) {
+    const [cardId, i] = deptDel.dataset.deptdel.split(':');
+    const card = board.cards.find(c => c.id === cardId);
+    card.departments.splice(+i, 1);
+    guardar(); render();
+    return;
+  }
+
+  const addDept = t.closest('[data-adddept]');
+  if (addDept) {
+    const card = board.cards.find(c => c.id === addDept.dataset.adddept);
+    const nombre = prompt('Nombre del área:', 'NUEVA ÁREA');
+    if (nombre && nombre.trim()) {
+      card.departments.push({ name: nombre.trim().toUpperCase(), color: '#e5e7eb' });
+      guardar(); render();
+    }
+    return;
+  }
+
+  const notes = t.closest('[data-notes]');
+  if (notes) return abrirModal(notes.dataset.notes);
+
+  const reorder = t.closest('[data-reorder]');
+  if (reorder) {
+    const [cardId, dir] = reorder.dataset.reorder.split(':');
+    const direction = parseInt(dir, 10);
+    const card = board.cards.find(c => c.id === cardId);
+    if (!card) return;
+
+    // Obtener todas las tarjetas de la misma columna ordenadas
+    const colCards = board.cards
+      .filter(c => c.colId === card.colId)
+      .sort((a, b) => (a.order || 0) - (b.order || 0));
+
+    const currentIndex = colCards.findIndex(c => c.id === cardId);
+    const targetIndex = currentIndex + direction;
+
+    if (targetIndex >= 0 && targetIndex < colCards.length) {
+      // Intercambiar posiciones en el orden
+      const tempOrder = colCards[currentIndex].order;
+      colCards[currentIndex].order = colCards[targetIndex].order;
+      colCards[targetIndex].order = tempOrder;
+
+      // Si tenían el mismo valor de order, asegurar un desfase numérico correcto
+      if (colCards[currentIndex].order === colCards[targetIndex].order) {
+        colCards.forEach((c, i) => { c.order = i; });
+      }
+
+      guardar(); render();
+    }
+    return;
+  }
+
+  const move = t.closest('[data-move]');
+  if (move) {
+    const [cardId, dir] = move.dataset.move.split(':');
+    const card = board.cards.find(c => c.id === cardId);
+    const idx = board.columns.findIndex(c => c.id === card.colId);
+    const nuevo = idx + (+dir);
+    if (nuevo >= 0 && nuevo < board.columns.length) {
+      card.colId = board.columns[nuevo].id;
+      card.order = Date.now();
+      guardar(); render();
+    }
+    return;
+  }
+});
+
+/* Fechas */
+document.addEventListener('change', e => {
+  const d = e.target.closest('[data-date]');
+  if (!d) return;
+  const [field, cardId] = d.dataset.date.split(':');
+  const card = board.cards.find(c => c.id === cardId);
+  if (card) { card[field] = d.value; guardar(); render(); }
+});
+
+/* Arrastre (drag & drop) */
+document.addEventListener('dragstart', e => {
+  const card = e.target.closest('.card');
+  if (card) { dragId = card.dataset.id; card.classList.add('dragging'); }
+});
+document.addEventListener('dragend', e => {
+  const card = e.target.closest('.card');
+  if (card) card.classList.remove('dragging');
+  document.querySelectorAll('.col-body').forEach(b => b.classList.remove('drag-over'));
+  document.querySelectorAll('.card').forEach(c => c.classList.remove('drop-before', 'drop-after'));
+});
+document.addEventListener('dragover', e => {
+  const body = e.target.closest('.col-body');
+  if (body && dragId) {
+    e.preventDefault();
+    document.querySelectorAll('.col-body').forEach(b => b.classList.remove('drag-over'));
+    body.classList.add('drag-over');
+    document.querySelectorAll('.card').forEach(c => c.classList.remove('drop-before', 'drop-after'));
+    const target = e.target.closest('.card');
+    if (target && target.dataset.id !== dragId) {
+      const r = target.getBoundingClientRect();
+      target.classList.add(e.clientY < r.top + r.height / 2 ? 'drop-before' : 'drop-after');
+    }
+  }
+});
+document.addEventListener('dragleave', e => {
+  const body = e.target.closest('.col-body');
+  if (body && !body.contains(e.relatedTarget)) {
+    body.classList.remove('drag-over');
+    body.querySelectorAll('.card').forEach(c => c.classList.remove('drop-before', 'drop-after'));
+  }
+});
+document.addEventListener('drop', e => {
+  const body = e.target.closest('.col-body');
+  if (!body || !dragId) return;
+  e.preventDefault();
+  const card = board.cards.find(c => c.id === dragId);
+  if (!card) { dragId = null; return; }
+  const targetCol = body.dataset.colbody;
+  const list = board.cards
+    .filter(c => c.colId === targetCol && c.id !== dragId)
+    .sort((a, b) => (a.order || 0) - (b.order || 0));
+  let insertAt = list.length;
+  const el = e.target.closest('.card');
+  if (el && el.dataset.id !== dragId) {
+    const r = el.getBoundingClientRect();
+    const before = e.clientY < r.top + r.height / 2;
+    const idx = list.findIndex(c => c.id === el.dataset.id);
+    if (idx > -1) insertAt = before ? idx : idx + 1;
+  }
+  list.splice(insertAt, 0, card);
+  card.colId = targetCol;
+  list.forEach((c, i) => { c.order = i; });
+  guardar(); render();
+  dragId = null;
+});
+
+/* Modal de notas */
+function abrirModal(cardId) {
+  modalCardId = cardId;
+  const card = board.cards.find(c => c.id === cardId);
+  document.getElementById('modalTitle').textContent = '📝 Notas — ' + card.title;
+  document.getElementById('modalText').value = card.notes || '';
+  document.getElementById('modalOverlay').classList.add('open');
+  setTimeout(() => document.getElementById('modalText').focus(), 50);
+}
+document.getElementById('modalSave').onclick = () => {
+  const card = board.cards.find(c => c.id === modalCardId);
+  if (card) { card.notes = document.getElementById('modalText').value; guardar(); }
+  document.getElementById('modalOverlay').classList.remove('open');
+  render();
+};
+document.getElementById('modalCancel').onclick = () =>
+  document.getElementById('modalOverlay').classList.remove('open');
+document.getElementById('modalOverlay').addEventListener('click', e => {
+  if (e.target.id === 'modalOverlay') e.target.classList.remove('open');
+});
+
+/* Buscador */
+const buscador = document.getElementById('buscador');
+buscador.addEventListener('input', e => { filtro = e.target.value; render(); });
+buscador.addEventListener('keydown', e => {
+  if (e.key === 'Escape') { e.target.value = ''; filtro = ''; render(); }
+});
+
+/* Exportar copia de seguridad */
+document.getElementById('exportBtn').onclick = () => {
+  const blob = new Blob([JSON.stringify(board, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'total-obras-respaldo.json';
+  a.click();
+};
+
+/* Iniciar app en tiempo real al cargar */
+iniciarRealTime();
+</script>
+</body>
+</html>

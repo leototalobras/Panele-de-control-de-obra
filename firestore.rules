@@ -1,0 +1,479 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 1. Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened Global Helpers
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isBootstrapAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'leo.totalobras@gmail.com';
+    }
+
+    function memberPath(uid) {
+      return /databases/$(database)/documents/members/$(uid);
+    }
+
+    function memberExists(uid) {
+      return exists(memberPath(uid));
+    }
+
+    function memberData(uid) {
+      return get(memberPath(uid)).data;
+    }
+
+    function isActiveMember() {
+      return isVerifiedUser() && (
+        isBootstrapAdmin() ||
+        (memberExists(request.auth.uid) && memberData(request.auth.uid).status == 'active')
+      );
+    }
+
+    function currentRole() {
+      return isBootstrapAdmin()
+        ? 'admin'
+        : (memberExists(request.auth.uid) ? memberData(request.auth.uid).role : '');
+    }
+
+    function isAdmin() {
+      return isActiveMember() && (isBootstrapAdmin() || currentRole() == 'admin');
+    }
+
+    function isJefe() {
+      return isActiveMember() && currentRole() == 'jefe_obra';
+    }
+
+    function isCoordinador() {
+      return isActiveMember() && currentRole() == 'coordinador';
+    }
+
+    function isTecnico() {
+      return isActiveMember() && currentRole() == 'tecnico';
+    }
+
+    function canWriteBoardOrChat() {
+      return isActiveMember() && currentRole() in ['admin', 'jefe_obra', 'coordinador', 'tecnico'];
+    }
+
+    function isValidRole(role) {
+      return role in ['admin', 'jefe_obra', 'coordinador', 'tecnico', 'lector'];
+    }
+
+    function isValidMemberStatus(status) {
+      return status in ['active', 'pending', 'suspended'];
+    }
+
+    // 3. Entity Validation Blueprints
+    function isValidMemberPublic(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'department', 'status', 'lastSeenAt', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'photoURL', 'role', 'department', 'status', 'inviteId', 'lastSeenAt', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500))
+        && isValidRole(data.role)
+        && data.department is string && data.department.size() >= 1 && data.department.size() <= 40
+        && isValidMemberStatus(data.status)
+        && (!('inviteId' in data) || (data.inviteId is string && data.inviteId.size() <= 128))
+        && data.lastSeenAt is timestamp
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMemberPrivate(data) {
+      return data.keys().hasAll(['uid', 'email', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInvite(data) {
+      return data.keys().hasAll(['id', 'email', 'role', 'department', 'status', 'invitedBy', 'createdAt'])
+        && data.keys().hasOnly(['id', 'email', 'role', 'department', 'status', 'invitedBy', 'acceptedBy', 'createdAt', 'acceptedAt'])
+        && isValidId(data.id)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && isValidRole(data.role)
+        && data.department is string && data.department.size() >= 1 && data.department.size() <= 40
+        && data.status in ['pending', 'accepted', 'revoked']
+        && isValidId(data.invitedBy)
+        && (!('acceptedBy' in data) || (data.acceptedBy is string && data.acceptedBy.size() <= 128))
+        && data.createdAt is timestamp
+        && (!('acceptedAt' in data) || data.acceptedAt is timestamp);
+    }
+
+    function isValidBoardColumn(data) {
+      return data.keys().hasAll(['id', 'icon', 'name', 'color', 'order', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'icon', 'name', 'color', 'order', 'wipLimit', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.icon is string && data.icon.size() >= 1 && data.icon.size() <= 16
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && data.color is string && data.color.size() >= 4 && data.color.size() <= 20 && data.color.matches('^#[0-9a-fA-F]{3,8}$')
+        && data.order is number
+        && (!('wipLimit' in data) || (data.wipLimit is number && data.wipLimit >= 0 && data.wipLimit <= 500))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDepartmentItem(dept) {
+      return dept is map
+        && dept.keys().hasAll(['name', 'color'])
+        && dept.keys().hasOnly(['name', 'color'])
+        && dept.name is string && dept.name.size() >= 1 && dept.name.size() <= 40
+        && dept.color in ['#22c55e', '#f59e0b', '#ef4444', '#e5e7eb'];
+    }
+
+    function isValidObra(data) {
+      return data.keys().hasAll(['id', 'colId', 'order', 'num', 'code', 'title', 'priority', 'responsible', 'location', 'phase', 'departments', 'notes', 'commentCount', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'colId', 'order', 'num', 'code', 'title', 'priority', 'responsible', 'responsibleUid', 'location', 'structure', 'start', 'end', 'phase', 'departments', 'notes', 'commentCount', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.colId)
+        && data.order is number
+        && data.num is number && data.num >= 0 && data.num <= 999999
+        && data.code is string && data.code.size() >= 1 && data.code.size() <= 32
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.priority in ['Baja', 'Media', 'Alta']
+        && data.responsible is string && data.responsible.size() <= 80
+        && (!('responsibleUid' in data) || (data.responsibleUid is string && data.responsibleUid.size() <= 128))
+        && data.location is string && data.location.size() <= 140
+        && (!('structure' in data) || (data.structure is string && data.structure.size() <= 100))
+        && (!('start' in data) || (data.start is string && data.start.size() <= 20))
+        && (!('end' in data) || (data.end is string && data.end.size() <= 20))
+        && data.phase in ['', 'Excavación', 'Fundación', 'Cota 0', 'Montaje']
+        && data.departments is list && data.departments.size() <= 15
+        && (data.departments.size() == 0 || isValidDepartmentItem(data.departments[0]))
+        && data.notes is string && data.notes.size() <= 4000
+        && data.commentCount is number && data.commentCount >= 0 && data.commentCount <= 100000
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidObraComment(data) {
+      return data.keys().hasAll(['id', 'obraId', 'authorUid', 'authorName', 'authorRole', 'text', 'createdAt'])
+        && data.keys().hasOnly(['id', 'obraId', 'authorUid', 'authorName', 'authorRole', 'text', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.obraId)
+        && isValidId(data.authorUid)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80
+        && isValidRole(data.authorRole)
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 1500
+        && data.createdAt is timestamp;
+    }
+
+    function isValidChannel(data) {
+      return data.keys().hasAll(['id', 'name', 'description', 'createdBy', 'createdAt'])
+        && data.keys().hasOnly(['id', 'name', 'description', 'createdBy', 'createdAt'])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 50
+        && data.description is string && data.description.size() <= 200
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidChatMessage(data) {
+      return data.keys().hasAll(['id', 'channelId', 'authorUid', 'authorName', 'authorRole', 'text', 'createdAt'])
+        && data.keys().hasOnly(['id', 'channelId', 'authorUid', 'authorName', 'authorRole', 'text', 'obraRefId', 'obraRefCode', 'obraRefTitle', 'createdAt', 'editedAt'])
+        && isValidId(data.id)
+        && isValidId(data.channelId)
+        && isValidId(data.authorUid)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80
+        && isValidRole(data.authorRole)
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 2000
+        && (!('obraRefId' in data) || (data.obraRefId is string && data.obraRefId.size() <= 128))
+        && (!('obraRefCode' in data) || (data.obraRefCode is string && data.obraRefCode.size() <= 32))
+        && (!('obraRefTitle' in data) || (data.obraRefTitle is string && data.obraRefTitle.size() <= 140))
+        && data.createdAt is timestamp
+        && (!('editedAt' in data) || data.editedAt is timestamp);
+    }
+
+    function isValidActivityLog(data) {
+      return data.keys().hasAll(['id', 'actorUid', 'actorName', 'action', 'summary', 'createdAt'])
+        && data.keys().hasOnly(['id', 'actorUid', 'actorName', 'action', 'summary', 'obraId', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.actorUid)
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 80
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 60
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 240
+        && (!('obraId' in data) || (data.obraId is string && data.obraId.size() <= 128))
+        && data.createdAt is timestamp;
+    }
+
+    // 4. Collection Match Blocks
+    match /members/{memberId} {
+      allow get: if isVerifiedUser() && isValidId(memberId) && (memberId == request.auth.uid || isActiveMember());
+      allow list: if isActiveMember();
+
+      allow create: if isVerifiedUser()
+        && isValidId(memberId)
+        && memberId == request.auth.uid
+        && isValidMemberPublic(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().lastSeenAt == request.time
+        && (
+          (isBootstrapAdmin() && incoming().role == 'admin' && incoming().status == 'active') ||
+          (
+            'inviteId' in incoming()
+            && isValidId(incoming().inviteId)
+            && exists(/databases/$(database)/documents/invites/$(incoming().inviteId))
+            && get(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.email == request.auth.token.email
+            && get(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.status == 'pending'
+            && get(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.role == incoming().role
+            && get(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.department == incoming().department
+            && incoming().status == 'active'
+          ) ||
+          (incoming().role == 'lector' && incoming().status == 'pending')
+        );
+
+      allow update: if isVerifiedUser()
+        && isValidId(memberId)
+        && isValidMemberPublic(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'department', 'status', 'updatedAt'])) ||
+          (memberId == request.auth.uid && existing().status != 'suspended' && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'lastSeenAt', 'updatedAt']))
+        );
+
+      allow delete: if false;
+
+      match /private/{docId} {
+        allow get: if isVerifiedUser() && isValidId(memberId) && docId == 'info' && (memberId == request.auth.uid || isAdmin());
+        allow list: if false;
+        allow create: if isVerifiedUser()
+          && isValidId(memberId)
+          && docId == 'info'
+          && memberId == request.auth.uid
+          && isValidMemberPrivate(incoming())
+          && incoming().uid == request.auth.uid
+          && incoming().email == request.auth.token.email
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(memberId)
+          && docId == 'info'
+          && memberId == request.auth.uid
+          && isValidMemberPrivate(incoming())
+          && incoming().uid == existing().uid
+          && incoming().email == request.auth.token.email
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
+        allow delete: if false;
+      }
+    }
+
+    match /invites/{inviteId} {
+      allow get: if isVerifiedUser() && isValidId(inviteId) && (isAdmin() || existing().email == request.auth.token.email);
+      allow list: if isVerifiedUser() && (isAdmin() || resource.data.email == request.auth.token.email);
+
+      allow create: if isAdmin()
+        && isValidId(inviteId)
+        && isValidInvite(incoming())
+        && incoming().id == inviteId
+        && incoming().invitedBy == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(inviteId)
+        && isValidInvite(incoming())
+        && incoming().id == existing().id
+        && incoming().email == existing().email
+        && incoming().invitedBy == existing().invitedBy
+        && incoming().createdAt == existing().createdAt
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'role', 'department'])) ||
+          (
+            existing().status == 'pending'
+            && existing().email == request.auth.token.email
+            && incoming().status == 'accepted'
+            && incoming().acceptedBy == request.auth.uid
+            && incoming().acceptedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedBy', 'acceptedAt'])
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(inviteId);
+    }
+
+    match /boardColumns/{colId} {
+      allow get: if isActiveMember() && isValidId(colId);
+      allow list: if isActiveMember();
+
+      allow create: if isAdmin()
+        && isValidId(colId)
+        && isValidBoardColumn(incoming())
+        && incoming().id == colId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(colId)
+        && isValidBoardColumn(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['icon', 'name', 'color', 'order', 'wipLimit', 'updatedAt']);
+
+      allow delete: if isAdmin() && isValidId(colId);
+    }
+
+    match /obras/{obraId} {
+      allow get: if isActiveMember() && isValidId(obraId);
+      allow list: if isActiveMember();
+
+      allow create: if (isAdmin() || isJefe() || isCoordinador())
+        && isValidId(obraId)
+        && isValidObra(incoming())
+        && incoming().id == obraId
+        && incoming().createdBy == request.auth.uid
+        && incoming().commentCount == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/boardColumns/$(incoming().colId));
+
+      allow update: if isActiveMember()
+        && isValidId(obraId)
+        && isValidObra(incoming())
+        && incoming().id == existing().id
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/boardColumns/$(incoming().colId))
+        && (
+          (
+            (isAdmin() || isJefe())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['colId', 'order', 'num', 'code', 'title', 'priority', 'responsible', 'responsibleUid', 'location', 'structure', 'start', 'end', 'phase', 'departments', 'notes', 'commentCount', 'updatedAt'])
+          ) ||
+          (
+            isCoordinador()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['colId', 'order', 'responsible', 'responsibleUid', 'location', 'structure', 'start', 'end', 'phase', 'departments', 'notes', 'updatedAt'])
+          ) ||
+          (
+            isTecnico()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['phase', 'departments', 'notes', 'updatedAt'])
+          ) ||
+          (
+            canWriteBoardOrChat()
+            && incoming().commentCount == existing().commentCount + 1
+            && incoming().diff(existing()).affectedKeys().hasOnly(['commentCount', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(obraId);
+
+      match /comments/{commentId} {
+        allow get: if isActiveMember() && isValidId(obraId) && isValidId(commentId);
+        allow list: if isActiveMember() && isValidId(obraId);
+
+        allow create: if canWriteBoardOrChat()
+          && isValidId(obraId)
+          && isValidId(commentId)
+          && isValidObraComment(incoming())
+          && incoming().id == commentId
+          && incoming().obraId == obraId
+          && incoming().authorUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/obras/$(obraId));
+
+        allow update: if false;
+
+        allow delete: if isActiveMember()
+          && isValidId(obraId)
+          && isValidId(commentId)
+          && (isAdmin() || (existing().authorUid == request.auth.uid && canWriteBoardOrChat()));
+      }
+    }
+
+    match /channels/{channelId} {
+      allow get: if isActiveMember() && isValidId(channelId);
+      allow list: if isActiveMember();
+
+      allow create: if (isAdmin() || isJefe())
+        && isValidId(channelId)
+        && isValidChannel(incoming())
+        && incoming().id == channelId
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time;
+
+      allow update: if (isAdmin() || isJefe())
+        && isValidId(channelId)
+        && isValidChannel(incoming())
+        && incoming().id == existing().id
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description']);
+
+      allow delete: if isAdmin() && isValidId(channelId);
+
+      match /messages/{messageId} {
+        allow get: if isActiveMember() && isValidId(channelId) && isValidId(messageId);
+        allow list: if isActiveMember() && isValidId(channelId);
+
+        allow create: if canWriteBoardOrChat()
+          && isValidId(channelId)
+          && isValidId(messageId)
+          && isValidChatMessage(incoming())
+          && incoming().id == messageId
+          && incoming().channelId == channelId
+          && incoming().authorUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/channels/$(channelId));
+
+        allow update: if canWriteBoardOrChat()
+          && isValidId(channelId)
+          && isValidId(messageId)
+          && isValidChatMessage(incoming())
+          && incoming().id == existing().id
+          && incoming().channelId == existing().channelId
+          && incoming().authorUid == existing().authorUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().authorUid == request.auth.uid
+          && incoming().editedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['text', 'editedAt']);
+
+        allow delete: if isActiveMember()
+          && isValidId(channelId)
+          && isValidId(messageId)
+          && (isAdmin() || existing().authorUid == request.auth.uid);
+      }
+    }
+
+    match /activityLogs/{logId} {
+      allow get: if isActiveMember() && isValidId(logId);
+      allow list: if isActiveMember();
+
+      allow create: if canWriteBoardOrChat()
+        && isValidId(logId)
+        && isValidActivityLog(incoming())
+        && incoming().id == logId
+        && incoming().actorUid == request.auth.uid
+        && incoming().createdAt == request.time;
+
+      allow update, delete: if false;
+    }
+  }
+}

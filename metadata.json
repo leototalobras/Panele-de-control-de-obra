@@ -1,0 +1,8 @@
+{
+  "name": "TOTAL OBRAS — Panel Colaborativo",
+  "description": "Panel Kanban colaborativo en tiempo real para gestión de obras, chat de equipo y control avanzado de roles.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
